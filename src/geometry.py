@@ -1,7 +1,7 @@
 import numpy as np
 from functools import cached_property
 class RectangleSpace:
-    """🤖 [CLAUDE] Axis-aligned rectangular domain, always stored as 3D.
+    """👾 [CLAUDE] Axis-aligned rectangular domain, always stored as 3D.
 
     The domain is described by one ``bounds`` array of shape (3, 2), laid out
     like ``SimpleWallBC``: one row per axis (x, y, z) and one column per side
@@ -19,7 +19,7 @@ class RectangleSpace:
     """
 
     def __init__(self, bounds):
-        """🤖 [CLAUDE] Create the domain from its bounds.
+        """👾 [CLAUDE] Create the domain from its bounds.
 
         Args:
             bounds (array-like): ``[[x_min, x_max], [y_min, y_max], [z_min, z_max]]``,
@@ -54,7 +54,7 @@ class RectangleSpace:
         self.dim = self.bounds.shape[0]
 
     def grid(self,centre_type:str,cuts):
-        """🤖 [CLAUDE] Discretise the domain into a uniform grid.
+        """👾 [CLAUDE] Discretise the domain into a uniform grid.
 
         Choose the kind of grid first, then how many cells it has, e.g.
         ``space.grid('cell', [10, 4])``.
@@ -103,7 +103,7 @@ class RectangleSpace:
             raise ValueError(f"expected centre_type as 'cell'/'vertex' got {centre_type}")
 
 class CellCentredGrid:
-    """🤖 [CLAUDE] Uniform cell-centred finite-volume grid, stored one axis at a time.
+    """👾 [CLAUDE] Uniform cell-centred finite-volume grid, stored one axis at a time.
 
     Quantities that vary along an axis (``faces``, ``centres``, ``centre_spacing``)
     are lists with one array per axis. Quantities that are the same for every
@@ -128,7 +128,7 @@ class CellCentredGrid:
     """
 
     def __init__(self, faces):
-        """🤖 [CLAUDE] Build the grid geometry from face positions.
+        """👾 [CLAUDE] Build the grid geometry from face positions.
 
         Args:
             faces (list[np.ndarray]): Sorted, evenly spaced face positions for
@@ -195,10 +195,10 @@ class CellCentredGrid:
 
         
 class VertexCenteredGrid:
-    """🤖 [CLAUDE] Placeholder for a vertex-centred grid (nodes placed first, faces between them). Not implemented."""
+    """👾 [CLAUDE] Placeholder for a vertex-centred grid (nodes placed first, faces between them). Not implemented."""
 
     def __init__(self, centres):
-        """🤖 [CLAUDE] Not implemented yet; always raises ``NotImplementedError``.
+        """👾 [CLAUDE] Not implemented yet; always raises ``NotImplementedError``.
 
         Args:
             centres: Intended node positions for each axis.

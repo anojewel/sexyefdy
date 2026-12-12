@@ -4,7 +4,7 @@ from .geometry import CellCentredGrid
 # TODO: wall values that vary along a wall (one value per boundary face, not one per wall)
 # TODO: Robin (convective) walls would need more than a True/False flag: maybe BC classes
 class SimpleWallBC:
-    """🤖 [CLAUDE] One uniform boundary condition on each of the six walls of the box.
+    """👾 [CLAUDE] One uniform boundary condition on each of the six walls of the box.
 
     Both arrays have shape (3, 2): one row per axis (x, y, z) and one column
     per side (negative, positive). For example, ``[0, 1]`` is the positive-x wall.

@@ -9,7 +9,7 @@ from .history import ScalarHistory
 
 
 class Diffusion:
-    """🤖 [CLAUDE] Finite-volume diffusion term, ∇·(Γ∇φ), for a scalar field.
+    """👾 [CLAUDE] Finite-volume diffusion term, ∇·(Γ∇φ), for a scalar field.
 
     General for any transported scalar φ: Γ is k for heat, μ for momentum,
     ρD for species. Builds the linear system ``A φ = b`` that a steady
@@ -22,7 +22,7 @@ class Diffusion:
     """
 
     def __init__(self, field:InternalScalarField, coefficient):
-        """🤖 [CLAUDE] Store the field and its diffusion coefficient.
+        """👾 [CLAUDE] Store the field and its diffusion coefficient.
 
         Args:
             field (InternalScalarField): The field this term acts on.
@@ -34,7 +34,7 @@ class Diffusion:
 
     ### 1. Calculate Diffusion Conductances
     def conductances(self):
-        """🤖 [CLAUDE] Diffusion conductance D = Γ·A/δx of every face, per axis.
+        """👾 [CLAUDE] Diffusion conductance D = Γ·A/δx of every face, per axis.
 
         Returns:
             list[np.ndarray]: One array per axis with N+1 entries for N cells,
