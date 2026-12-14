@@ -1,57 +1,83 @@
 import numpy as np
 from .geometry import CellCentredGrid
 
-# TODO: wall values that vary along a wall (one value per boundary face, not one per wall)
-# TODO: Robin (convective) walls would need more than a True/False flag: maybe BC classes
-class SimpleWallBC:
-    """👾 [CLAUDE] One uniform boundary condition on each of the six walls of the box.
-
-    Both arrays have shape (3, 2): one row per axis (x, y, z) and one column
-    per side (negative, positive). For example, ``[0, 1]`` is the positive-x wall.
-
-    ``is_value`` picks the type of each wall:
-
-    - ``True``: fixed temperature (Dirichlet). ``wall_values`` holds that temperature.
-    - ``False``: fixed slope (Neumann). ``wall_values`` holds the slope normal
-      to the wall, and 0 means insulated.
-
-    Raises ValueError for wrong shapes or non-finite values, and TypeError if
-    ``is_value`` isn't boolean.
-    """
-    def __init__(self, wall_values, derivative_order):
-        ### Coerce inputs into arrays
-        wall_values = np.asarray(wall_values, dtype=float)
-        derivative_order = np.asarray(derivative_order)
-
-        ### Check shapes: one entry per axis (rows) per side (columns: negative, positive)
-        if wall_values.shape != (3, 2):
-            raise ValueError(f"expected wall_values with shape (3, 2), got {wall_values.shape}")
-        if derivative_order.shape != (3, 2):
-            raise ValueError(f"expected derivative_order with shape (3, 2), got {derivative_order.shape}")
-
-        ### Check the flags are integers
-        if derivative_order.dtype != int:
-            raise TypeError(f"expected derivative_order to contain integers, got dtype {derivative_order.dtype}")
-
-        ### Check every wall number is a real number (no NaN or inf)
-        if not np.all(np.isfinite(wall_values)):
-            raise ValueError(f"expected finite wall_values, got {wall_values}")
-
-        self.wall_values = wall_values
-        self.derivative_order = derivative_order
 
 class InternalScalarField:
-    def __init__(self, grid:CellCentredGrid, bcs, values=None):
+    def __init__(self, grid:CellCentredGrid, values=None):
         self.grid = grid
-        if isinstance(bcs, SimpleWallBC):
-            self.bcs = bcs
-        else:
-            raise TypeError(f"Expected a boundary condition object, got {type(bcs)}")
         self.values = values
-        # Keep a copy of the starting values so a march can start over
-        self.initial_values = None if values is None else np.copy(values) 
+class FaceScalarField:
+    def __init__(self, grid:CellCentredGrid, values):
+        ### Coerce each axis into a float array
+        values = [np.asarray(axis_values, dtype=float) for axis_values in values]
 
-    def reset(self):  
-        # Copy again so marching never touches initial_values
-        self.values = np.copy(self.initial_values)  
+        ### Check there is one array per axis
+        if len(values) != 3:
+            raise ValueError(f"expected 3 arrays, one per axis, got {len(values)}")
 
+        ### Check each axis has N+1 faces along it and one value per cell across it
+        for axis, axis_values in enumerate(values):
+            if axis_values.shape != self.axis_shape(grid, axis):
+                raise ValueError(f"expected axis {axis} values with shape {self.axis_shape(grid, axis)}, got {axis_values.shape}")
+
+        self.grid = grid
+        self.values = values
+
+    @staticmethod
+    def axis_shape(grid:CellCentredGrid, axis):
+        """ Shape of the faces normal to ``axis``: the grid shape with one more entry along ``axis``."""
+        shape = list(grid.shape)
+        shape[axis] += 1
+        return tuple(shape)
+
+class Dirichlet:
+    def __init__(self, value):
+        self.value = value
+class Neumann:
+    def __init__(self, gradient):
+        self.gradient = gradient
+
+class BoundaryConditions:
+    def __init__(self, grid:CellCentredGrid, conditions):
+        """ One condition on each wall, laid out like ``RectangleSpace`` bounds.
+
+        Args:
+            grid (CellCentredGrid): The grid the conditions apply to.
+            conditions (list): ``[(x_low, x_high), (y_low, y_high), (z_low, z_high)]``,
+                with 1 to 3 rows. Each entry is a ``Dirichlet`` or a ``Neumann``.
+                A single pair ``(low, high)`` means 1D. Missing rows are padded
+                with ``(Neumann(0.0), Neumann(0.0))``: no flow across a dummy axis.
+
+        Raises:
+            ValueError: If ``conditions`` has more than 3 rows, a row is not a pair,
+                or a padded axis has more than one cell (a real wall was left out).
+            TypeError: If an entry is not a ``Dirichlet`` or a ``Neumann``.
+        """
+        ### A single pair (low, high) means 1D: wrap it into one row
+        if len(conditions) == 2 and isinstance(conditions[0], (Dirichlet, Neumann)):
+            conditions = [conditions]
+
+        ### Check there are at most 3 rows, one per axis
+        if len(conditions) > 3:
+            raise ValueError(f"expected at most 3 rows in conditions, got {len(conditions)}")
+
+        ### Check every row is a (low, high) pair of conditions
+        for axis, row in enumerate(conditions):
+            if len(row) != 2:
+                raise ValueError(f"expected axis {axis} to be a (low, high) pair, got {len(row)} entries")
+            for side, condition in zip(("low", "high"), row):
+                if not isinstance(condition, (Dirichlet, Neumann)):
+                    raise TypeError(f"expected Dirichlet or Neumann at wall ({axis}, '{side}'), got {type(condition).__name__}")
+
+        ### Pad the missing axes with no-flow walls, but only where the axis is a dummy (one cell)
+        for axis in range(len(conditions), 3):
+            if grid.shape[axis] != 1:
+                raise ValueError(f"axis {axis} has {grid.shape[axis]} cells, so it needs its own (low, high) conditions")
+        missing_rows = [(Neumann(0.0), Neumann(0.0)) for _ in range(3 - len(conditions))]
+
+        self.grid = grid
+        self.conditions = [tuple(row) for row in conditions] + missing_rows
+
+    def __getitem__(self, axis):
+        return self.conditions[axis]      # the (low, high) pair for that axis
+        

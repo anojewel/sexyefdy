@@ -1,208 +1,143 @@
 import numpy as np
 from .matrix_solver import SystemLinearEquations
-from .fields import InternalScalarField, SimpleWallBC
-from .history import ScalarHistory
-# TODO: 3D assembly: number cells p = i*Ny*Nz + j*Nz + k, 7 non-zero diagonals in A, use scipy.sparse for big grids
-# TODO: 3D Jacobi alternative: T = <D|T_nbr>, ghost layer via np.pad
-# TODO: Equation class that sums terms (Diffusion, Source, Convection) and solves
-# TODO: Source term: S*V goes into b
-
+from .fields import InternalScalarField, FaceScalarField, BoundaryConditions, Dirichlet, Neumann
 
 class Diffusion:
-    """👾 [CLAUDE] Finite-volume diffusion term, ∇·(Γ∇φ), for a scalar field.
-
-    General for any transported scalar φ: Γ is k for heat, μ for momentum,
-    ρD for species. Builds the linear system ``A φ = b`` that a steady
-    diffusion problem solves, and that a time-marching scheme reuses.
-
-    Attributes:
-        field (InternalScalarField): The field being diffused. Its grid gives
-            the geometry and its ``bcs`` give the wall values.
-        coefficient (float): Γ, uniform over the domain.
-    """
-
-    def __init__(self, field:InternalScalarField, coefficient):
-        """👾 [CLAUDE] Store the field and its diffusion coefficient.
-
-        Args:
-            field (InternalScalarField): The field this term acts on.
-            coefficient (float): Γ, the same in every cell.
-        """
-        # TODO: make the diffusion coefficient vary per cell (harmonic mean at faces)
+    def __init__(self, field:InternalScalarField, coefficient:InternalScalarField):
+        # Γ must live on the same cells as φ
+        if coefficient.grid is not field.grid:
+            raise ValueError("Expected coefficient and field to share the same grid")
+        # one Γ per cell, e.g. np.full(grid.shape, 100.0)
+        if np.shape(coefficient.values) != field.grid.shape:
+            raise ValueError(f"Expected coefficient values with shape {field.grid.shape}, got {np.shape(coefficient.values)}")
         self.field = field
         self.coefficient = coefficient
+        self.grid = field.grid
 
-    ### 1. Calculate Diffusion Conductances
-    def conductances(self):
-        """👾 [CLAUDE] Diffusion conductance D = Γ·A/δx of every face, per axis.
+    def face_coefficients(self):
+        """Γ on every face: harmonic mean inside, the wall cell's own Γ on the walls.
 
         Returns:
-            list[np.ndarray]: One array per axis with N+1 entries for N cells,
-            laid out like ``grid.centre_spacing``. Entry ``i`` belongs to face
-            ``i``: the first and last are wall faces (δx is half a cell), and
-            the rest are interior faces (δx is centre to centre).
+            FaceScalarField: One array per axis, with N+1 faces along that axis.
         """
-        target_list = []
-        g = self.field.grid
-        for axis in range(g.dim):
-            ### ↓ THE FORMULA ↓ ###
-            singledim_diffusion_conductances = (self.coefficient * g.areas[axis]) * (1/g.centre_spacing[axis])
-            target_list.append(singledim_diffusion_conductances)
-        return target_list
+        gamma = self.coefficient.values
+        face_values = []
+        for axis in range(3):
+            # Move target axis to the first slot
+            gamma_axis = np.moveaxis(gamma, axis, 0)
 
-    def matrix(self):
-        ### A. Assemble A matrix
-        # 1. Take the list for just one dimensional diffusion conductances (x-direction)
-        diffconds_1d = self.conductances()[0]
-        
-        # 2. Make diagonal with A_{ii} = D_{i} + D_{i+1}
-        matrix_diagonal = np.diag([diffconds_1d[i] + diffconds_1d[i+1] for i in range(len(diffconds_1d)-1)])
+            # Take the left right values i and i+1
+            left, right = gamma_axis[:-1], gamma_axis[1:]
 
-        # 3. Make off diagonal parts
-        matrix_up_offdiag = np.diag([-diffconds_1d[i+1] for i in range(len(diffconds_1d)-2)],1)
+            # Interior faces: harmonic mean (uniform grid, so the face sits halfway)
+            interior = 2 * left * right / (left + right)
+
+            # Wall faces: Approximation 1, Γ at the wall is the wall cell's own Γ
+            faces = np.concatenate([gamma_axis[:1], interior, gamma_axis[-1:]], axis=0)
+
+            # Put the axis back where it was
+            face_values.append(np.moveaxis(faces, 0, axis))
+
+        return FaceScalarField(self.field.grid, face_values)
     
-        # 4. Combine them to get our target matrix (our result A)
-        A= matrix_diagonal + matrix_up_offdiag + matrix_up_offdiag.T
+    def face_conductances(self):
+        # Store values
+        centre_spacing = self.grid.centre_spacing
+        face_coeff = self.face_coefficients()
+        face_conductance_list = []
+        for axis in range(3):
+            face_coeff_axis = face_coeff.values[axis]
+            shape = [1, 1, 1]
+            # Reshape so that the length matches with face_coefficients
+            shape[axis] = face_coeff_axis.shape[axis]
+            centre_spacing_axis = centre_spacing[axis].reshape(shape)       
+            # Run the main formula for face conductance
+            face_conductance_list.append(face_coeff_axis/centre_spacing_axis)
+        # Return a face scalar field
+        return FaceScalarField(self.grid, face_conductance_list)
 
-        # 5. Check for Neumann
-        f = self.field
-        if f.bcs.derivative_order[0,0] == 1:
-            A[0,0] = diffconds_1d[1]
-        if f.bcs.derivative_order[0,1] == 1:
-            A[-1,-1] = diffconds_1d[-2]
+    def build_matrix(self, bcs):
+        ### 1D only for now: every axis except 0 must have a single cell
+        if any(n != 1 for n in self.grid.shape[1:]):
+            raise NotImplementedError("assembly is 1D only (axis 0)")
 
+        ### Effective wall conductance D̃: the wall face drops out for Neumann
+        def _vanish_if_neumann(value, bc):
+            if isinstance(bc, Neumann):
+                return 0
+            else:
+                return value
+
+        ### Pick the first axis, and flatten
+        D = self.face_conductances().values[0].ravel()
+
+        ### Diagonal at the two wall rows: A_00 = D̃_{-0.5} + D_{0.5}, A_nn = D_{n-0.5} + D̃_{n+0.5}
+        diagonal_ends = [D[1] + _vanish_if_neumann(D[0], bcs[0][0]),
+                         D[-2] + _vanish_if_neumann(D[-1], bcs[0][1])]
+        # D_{i} + D_{i+1}
+        diag_internal = D[1:-2]+D[2:-1]
+        diagonal = np.concatenate([[diagonal_ends[0]],diag_internal,[diagonal_ends[1]]])
+        # -D{i+1}
+        off_diag = -D[1:-1]
+        # Create the matrix
+        A = np.diag(diagonal)+np.diag(off_diag,1)+np.diag(off_diag,-1)
         return A
 
-    def source_vector(self):
-        diffconds_1d = self.conductances()[0]
-        ### B. Assemble b vector
-        # Get wall temp
-        wall_values = self.field.bcs.wall_values
-        left_end = diffconds_1d[0]*wall_values[0,0]
-        right_end = diffconds_1d[-1]*wall_values[0,1]
-        b = np.concatenate([[left_end],np.zeros(self.field.grid.shape[0]-2),[right_end]])
+    def build_source_vector(self, bcs):
+        """ Right hand side b: zero inside, the known wall parts on the two wall rows.
 
-        # Check for Neumann:
-        f = self.field
-        g = f.grid
-        if f.bcs.derivative_order[0,0] == 1:
-            b[0] = -diffconds_1d[0] * f.bcs.wall_values[0,0] *g.centre_spacing[0][0]
-        if f.bcs.derivative_order[0,1] == 1:
-            b[-1] = diffconds_1d[-1] * f.bcs.wall_values[0,1] *g.centre_spacing[0][-1]
+        Dirichlet: b_0 = D_{-0.5} φ_low,      b_n = D_{n+0.5} φ_high
+        Neumann:   b_0 = -Γ_0 φ'_low,         b_n = Γ_n φ'_high
+        """
+        ### 1D only for now: every axis except 0 must have a single cell
+        if any(n != 1 for n in self.grid.shape[1:]):
+            raise NotImplementedError("assembly is 1D only (axis 0)")
 
-        return b
+        ### Pick the first axis, and flatten
+        D = self.face_conductances().values[0].ravel()
+        gamma = self.coefficient.values.ravel()
 
-class Transient:
-    def __init__(self, field, coefficient):
-        self.field = field
-        self.coefficient = coefficient
+        ### Interior rows have no known part
+        b = np.zeros(len(gamma))
 
-class Convection:
-    def __init__(self, field, coefficient, velocity):
-        self.field = field
-        self.coefficient = coefficient
-        self.velocity = velocity
-    def fluxes(self):
-        g = self.field.grid
-        rho = self.coefficient
-        u = self.velocity
-        # FORMULA IS APPLIED HERE
-        F = rho*u*g.areas[0]
-        return F
-    def matrix(self):
-        F = self.fluxes()
-        g = self.field.grid
-        N = g.shape[0]
-        # FORMULA IS HERE
-        aP = max(F, 0) + max(-F, 0)
-        aE = max(-F, 0)
-        aW = max(F, 0)
-
-        M = (np.diag(aP * np.ones(N))            # main diagonal, N entries
-            + np.diag(-aE * np.ones(N - 1), 1)   # above: east neighbour, N-1 entries
-            + np.diag(-aW * np.ones(N - 1), -1)) # below: west neighbour, N-1 entries
-        return M
-
-    def source_vector(self):
-        F = self.fluxes()
-        wall_values = self.field.bcs.wall_values
-        N = self.field.grid.shape[0]
-        b = np.zeros(N)
-        # FORMULA IS HERE
-        # West wall: flow to the right (F > 0) carries φ_0 into the first cell
-        b[0] = max(F, 0) * wall_values[0,0]
-        # East wall: flow to the left (F < 0) carries φ_L into the last cell
-        b[-1] = max(-F, 0) * wall_values[0,1]
-        return b
-        
-    
- 
-class March:
-    def __init__(self, diffusion, transient, time_step):
-        ### Both terms must act on the same field object, then the march keeps it
-        if transient.field is not diffusion.field:  
-            raise ValueError("Expected diffusion and transient to share the same field object") 
-        self.field = diffusion.field  
-        self.diffusion = diffusion
-        self.transient = transient
-        self.time_step = time_step
-
-    # Moved here from ExplicitMarch so ExplicitMarch and ImplicitMarch share the same loop
-    def record_run(self, t_end, save_every=1):
-        n_steps = round(t_end / self.time_step)
-        frames = []
-        for n in range(1, n_steps + 1):
-            t = n * self.time_step
-            self.run()
-            # Record
-            if n % save_every == 0:
-                single_frame = t,self.diffusion.field.values.copy()
-                frames.append(single_frame)
-        return ScalarHistory(frames)
-
-class ExplicitMarch(March):
-    def __init__(self, diffusion, transient, time_step, check_stability=True):  
-        super().__init__(diffusion, transient, time_step)  
-        #  False lets us march past the limit on purpose, to see what goes wrong
-        self.check_stability = check_stability  
-    def max_time_step(self):
-        f = self.diffusion.field
-        g = f.grid
-        A = self.diffusion.matrix()
-        ### TIME LIMIT FORMULA HERE
-        return self.transient.coefficient * g.volume / max(np.diag(A))
-    def run(self):
-        max_time = self.max_time_step()
-        T = self.diffusion.field.values
-        A = self.diffusion.matrix()
-        g = self.diffusion.field.grid
-        b = self.diffusion.source_vector()
-        dt = self.time_step
-        ### CHECK IF TIME STEP IS SMALL ENOUGH
-        if self.time_step < max_time or not self.check_stability: 
-            ### MARCHING FORMULA HERE
-            T = dt/(self.transient.coefficient * g.volume) * (-A@T + b) + T
-            # update field (transient and diffusion both point to the same field)
-            self.transient.field.values = T
+        ### Low wall (row 0)
+        low = bcs[0][0]
+        if isinstance(low, Dirichlet):
+            b[0] = D[0] * low.value
         else:
-            raise ValueError(f"Expected time_step to be less than {max_time} got {self.time_step}")
+            b[0] = -gamma[0] * low.gradient
 
-class ImplicitMarch(March):
-    def run(self):
-        T = self.field.values  # T(t)
-        A = self.diffusion.matrix()  
-        b = self.diffusion.source_vector() 
-        g = self.field.grid  
-        dt = self.time_step  
-        ### MARCHING FORMULA HERE: M T(t+Δt) = (ρcΔV/Δt) T(t) + b
-        a_old = self.transient.coefficient * g.volume / dt  # ρcΔV/Δt
-        M = a_old * np.eye(g.shape[0]) + A  
-        sle = SystemLinearEquations(matrix = M, rhs_vector = a_old*T + b)  #
-        # update field with the TDMA solution (transient and diffusion both point to the same field)
-        self.field.values = sle.thomas().unknown_vector  
+        ### High wall (row n)
+        high = bcs[0][1]
+        if isinstance(high, Dirichlet):
+            b[-1] = D[-1] * high.value
+        else:
+            b[-1] = gamma[-1] * high.gradient
+
+        return b
 
 
-        
-    
+class TransportEquation:
+    def __init__(self, bcs:BoundaryConditions, diffusion:Diffusion):
+        ### The walls must belong to the same grid as the field being solved
+        if bcs.grid is not diffusion.grid:
+            raise ValueError("Expected bcs and diffusion to share the same grid")
+        self.bcs = bcs
+        self.diffusion = diffusion
 
-    
+    def solve(self):
+        """ Assemble A φ = b from the terms, solve it with TDMA, and write φ into the field.
+
+        Returns:
+            InternalScalarField: The solved field (the same object, now filled in).
+        """
+        ### Assemble: each term builds its own A and b from the walls
+        A = self.diffusion.build_matrix(self.bcs)
+        b = self.diffusion.build_source_vector(self.bcs)
+
+        ### Solve with TDMA (A is tridiagonal in 1D)
+        phi = SystemLinearEquations(A, b).thomas().unknown_vector
+        ### Write back in the grid shape, so φ lines up with Γ and the cell centres
+        field = self.diffusion.field
+        field.values = phi.reshape(field.grid.shape)
+        return field
