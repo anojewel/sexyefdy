@@ -13,3 +13,5 @@ LaTeX/
 
 # Exported PDFs (kept local)
 *.pdf
+# 👾 pip writes this when it installs the package
+*.egg-info/

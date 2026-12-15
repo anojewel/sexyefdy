@@ -1,0 +1,19 @@
+# 👾 How pip installs sexyefdy: `pip install -e .` here, or from GitHub with a git URL.
+
+# 👾 the tool that turns this folder into an installable package
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+# 👾 what the package is called and what it needs: pip installs `dependencies` first
+[project]
+name = "sexyefdy"
+version = "0.1.0"
+description = "Finite volume solver for the CFD course"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+# 👾 the repo folder itself is the package `sexyefdy`, so imports stay `from sexyefdy.src.fvm import ...`
+[tool.setuptools]
+package-dir = { "sexyefdy" = "." }
+packages = ["sexyefdy", "sexyefdy.src"]
